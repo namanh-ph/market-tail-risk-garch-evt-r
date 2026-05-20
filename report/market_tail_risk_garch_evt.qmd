@@ -1,0 +1,630 @@
+---
+title: "Market Tail Risk Modelling with GARCH-EVT in R"
+subtitle: "Estimating downside risk in Australian equity returns"
+author: "Nam Anh Pham"
+date: "2025-03-24"
+date-modified: today
+date-format: long
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    theme: cosmo
+    code-fold: true
+    code-tools: true
+    embed-resources: true
+    include-in-header:
+      text: |
+        <style>
+          #TOC a, #TOC a:visited, #TOC a:hover,
+          nav#TOC a, nav#TOC a:visited, nav#TOC a:hover,
+          .sidebar-navigation a, .sidebar-navigation a:visited {
+            color: black !important;
+          }
+        </style>
+  pdf:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    geometry:
+      - margin=1in
+    colorlinks: true
+    linkcolor: black
+    toccolor: black
+    urlcolor: black
+    citecolor: black
+    include-before-body:
+      text: |
+        \begin{center}
+        \itshape Last modified: \today
+        \end{center}
+        \vspace{0.5em}
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(lubridate)
+  library(janitor)
+  library(gt)
+  library(scales)
+  library(knitr)
+})
+
+# --- Project paths (resilient to render-from-report vs render-from-root) ---
+project_root <- normalizePath(file.path(getwd(), ".."), mustWork = FALSE)
+if (!dir.exists(file.path(project_root, "outputs"))) {
+  project_root <- normalizePath(getwd(), mustWork = FALSE)
+}
+
+figures_dir       <- file.path(project_root, "outputs", "figures")
+report_tables_dir <- file.path(project_root, "outputs", "tables", "report_ready")
+tables_dir        <- file.path(project_root, "outputs", "tables")
+
+# --- Defensive helpers --------------------------------------------------
+read_report_table <- function(name) {
+  rds_path <- file.path(report_tables_dir, paste0(name, ".rds"))
+  csv_path <- file.path(report_tables_dir, paste0(name, ".csv"))
+  if (file.exists(rds_path)) return(readRDS(rds_path))
+  if (file.exists(csv_path)) {
+    return(readr::read_csv(csv_path, show_col_types = FALSE))
+  }
+  tibble::tibble()
+}
+
+include_project_figure <- function(filename, caption = NULL, width = "100%") {
+  path <- file.path(figures_dir, filename)
+  if (file.exists(path)) {
+    knitr::include_graphics(path)
+  } else {
+    knitr::asis_output(
+      paste0("*Figure unavailable: `", filename, "`.*")
+    )
+  }
+}
+
+format_gt_table <- function(tbl, title = NULL, subtitle = NULL) {
+  if (is.null(tbl) || nrow(tbl) == 0) {
+    return(knitr::asis_output("*Table unavailable or empty.*"))
+  }
+  g <- gt::gt(tbl)
+  if (!is.null(title) || !is.null(subtitle)) {
+    g <- gt::tab_header(g, title = title, subtitle = subtitle)
+  }
+  g |>
+    gt::fmt_number(
+      columns = where(is.numeric),
+      decimals = 4,
+      drop_trailing_zeros = TRUE
+    ) |>
+    gt::opt_table_font(font = gt::google_font("Source Sans Pro")) |>
+    gt::tab_options(
+      table.font.size           = 12,
+      heading.title.font.size   = 14,
+      heading.subtitle.font.size = 11,
+      data_row.padding          = gt::px(3)
+    )
+}
+
+display_table <- function(data, title = NULL, max_rows = 20) {
+  if (is.null(data) || nrow(data) == 0) {
+    return(knitr::asis_output("*Table unavailable or empty.*"))
+  }
+  display_data <- data |> dplyr::slice_head(n = max_rows)
+  if (requireNamespace("gt", quietly = TRUE)) {
+    return(format_gt_table(display_data, title = title))
+  }
+  knitr::kable(display_data, caption = title)
+}
+
+# --- Pre-load all report-ready tables (cheap; ~16 small RDS files) ------
+t01_returns_summary      <- read_report_table("table_01_returns_summary")
+t02_tail_diagnostics     <- read_report_table("table_02_tail_diagnostics")
+t03_extreme_losses       <- read_report_table("table_03_extreme_loss_observations")
+t04_garch_model_summary  <- read_report_table("table_04_garch_model_summary")
+t05_garch_params         <- read_report_table("table_05_garch_parameter_estimates")
+t06_evt_params           <- read_report_table("table_06_evt_parameter_estimates")
+t07_evt_tail_quantiles   <- read_report_table("table_07_evt_tail_quantiles")
+t08_var_es_estimates     <- read_report_table("table_08_var_es_estimates")
+t09_var_es_comparison    <- read_report_table("table_09_var_es_comparison")
+t10_var_es_ranking       <- read_report_table("table_10_var_es_model_ranking")
+t11_backtest_summary     <- read_report_table("table_11_var_backtesting_summary")
+t12_kupiec               <- read_report_table("table_12_kupiec_uc_test")
+t13_christoffersen       <- read_report_table("table_13_christoffersen_independence_test")
+t14_backtest_comparison  <- read_report_table("table_14_backtesting_model_comparison")
+t15_violation_dates      <- read_report_table("table_15_var_violation_dates")
+t16_dashboard            <- read_report_table("table_16_project_dashboard")
+```
+
+# Introduction {#sec-intro}
+
+The size and clustering of negative equity returns are central concerns of market risk management. While most return observations sit within a comfortable central range, the practical cost of a portfolio is dominated by infrequent but severe losses in the lower tail. Standard parametric Value at Risk (VaR) measures built under a Normal assumption tend to understate this risk because daily equity returns exhibit heavier tails than the Normal distribution implies, and because volatility itself varies through time.
+
+This report investigates downside tail risk for three Australian equity series, which are the broad S&P/ASX 200 index (AXJO), Commonwealth Bank (CBA.AX), and BHP Group (BHP.AX) and asks:
+
+> **Research question.** How effectively does a GARCH-EVT model estimate extreme downside risk compared with standard VaR approaches for Australian equity returns?
+
+The asset universe was chosen to span a diversified index alongside two single-name constituents drawn from different sectors (a major bank and a major resource producer). Although small, the universe is sufficient to illustrate the differences between conventional and tail-focused risk estimates on assets whose return distributions differ in tail thickness.
+
+Four VaR models are compared at the 95% and 99% confidence levels:
+
+* Historical VaR: the empirical quantile of the realised loss distribution.
+* Normal VaR: a parametric Normal estimate built from the sample mean and standard deviation of daily log returns.
+* GARCH VaR: VaR derived from a GARCH(1,1) conditional mean and conditional volatility under a Normal innovation assumption.
+* GARCH-EVT VaR: a two-step model that combines the GARCH conditional state with a Generalised Pareto Distribution (GPD) fit to the lower tail of standardised residual losses.
+
+The report is a comparison of these four approaches on Australian data, evaluated by VaR violation counts, Kupiec unconditional coverage tests, and Christoffersen independence tests. The focus is on whether combining the volatility with a flexible tail estimator produces better coverage at the extreme 99% level or not, which is the regime where Normal-based models are most likely to make mistakes at pricing risk.
+
+# Data and Return Construction {#sec-data}
+
+## Asset universe
+
+Three Australian equity series are analysed. Daily adjusted close prices are sourced from Yahoo Finance.
+
+| Asset | Symbol | Type |
+| --- | --- | --- |
+| S&P/ASX 200 | `^AXJO` | Broad equity index |
+| Commonwealth Bank | `CBA.AX` | Major bank |
+| BHP Group | `BHP.AX` | Major resources |
+
+## Return and loss definitions
+
+Throughout the report, the daily log return is
+
+$$
+r_t = \log(P_t) - \log(P_{t-1}),
+$$
+
+and the daily Loss is the negative log return,
+
+$$
+L_t = -r_t.
+$$
+
+Working in the loss space (with positive values denoting downside moves) keeps the VaR sign convention straightforward as, all VaR and Expected Shortfall (ES) estimates are reported as positive loss thresholds.
+
+## Sample period and summary statistics
+
+The sample spans the dates reported in @tbl-returns-summary. Cleaning steps drop rows with missing or non-finite adjusted prices and require strictly positive prices.
+
+```{r}
+#| label: fig-prices
+#| fig-cap: !expr paste0("Daily adjusted close prices, ", format(min(t01_returns_summary$start_date)), " to ", format(max(t01_returns_summary$end_date)), ".")
+include_project_figure("adjusted_price_series.png")
+```
+
+```{r}
+#| label: fig-returns-ts
+#| fig-cap: "Daily log returns by asset."
+include_project_figure("report_returns_time_series.png")
+```
+
+```{r}
+#| label: tbl-returns-summary
+#| tbl-cap: "Per-asset returns summary."
+display_table(t01_returns_summary, title = "Returns summary by asset")
+```
+
+# Stylised Facts of Financial Returns {#sec-stylised}
+
+Daily equity returns are widely documented to exhibit several stylised facts that motivate moving beyond a static Normal benchmark:
+
+* Extreme positive or negative returns occur more frequently than a Normal distribution implies. This is summarised by sample excess kurtosis, which is positive values indicating a leptokurtic distribution.
+* Equity returns tend to display longer left tails than right tails, consistent with sharper crashes than rallies.
+* Periods of large absolute returns tend to cluster together, even when the returns themselves are nearly uncorrelated. This pattern is the empirical signature that the conditional variance is time-varying.
+* Squared returns and absolute returns exhibit positive serial correlation, formally testable by Engle's ARCH-LM test.
+
+```{r}
+#| label: fig-density-vs-normal
+#| fig-cap: "Empirical return density vs. Normal density (per-asset mean and standard deviation)."
+include_project_figure("report_return_density_vs_normal.png")
+```
+
+```{r}
+#| label: fig-qq-normal
+#| fig-cap: "Normal Q-Q plot of daily log returns. Departures from the straight line indicate non-Normality."
+include_project_figure("report_return_qq_normal.png")
+```
+
+```{r}
+#| label: fig-rolling-vol
+#| fig-cap: "Annualised 60-day rolling volatility (sample standard deviation multiplied by $\\sqrt{252}$)."
+include_project_figure("report_rolling_volatility_60d.png")
+```
+
+@tbl-tail-diagnostics summarises the relevant moment-based, normality, and ARCH-LM diagnostics. The diagnostics indicate negative sample skewness and substantial excess kurtosis across all three assets, and Jarque-Bera p-values consistent with strong departures from Normality. The ARCH-LM test results are consistent with the presence of volatility clustering, motivating the GARCH specification developed in @sec-garch.
+
+```{r}
+#| label: tbl-tail-diagnostics
+#| tbl-cap: "Tail-oriented diagnostics by asset."
+display_table(t02_tail_diagnostics, title = "Tail diagnostics")
+```
+
+@tbl-extreme-losses lists the largest realised losses per asset. The largest single-day downside moves are concentrated in periods of well-known market stress, again consistent with the volatility-clustering interpretation.
+
+```{r}
+#| label: tbl-extreme-losses
+#| tbl-cap: "Top realised losses per asset."
+display_table(t03_extreme_losses, title = "Extreme loss observations (top 10 per asset)",
+              max_rows = 30)
+```
+
+Taken together, the evidence is consistent with the presence of fat tails, mild negative skewness, and time-varying volatility, motivating the move from static Normal VaR towards models that allow both for conditional volatility (GARCH) and for explicit tail modelling (EVT).
+
+# Baseline VaR Models {#sec-baseline}
+
+Two baseline benchmarks are computed: Historical VaR and Normal VaR. Both are unconditional measures derived from the full available sample of log returns.
+
+The Historical VaR at confidence level $\alpha$ is the empirical $\alpha$-quantile of the loss distribution,
+
+$$
+\mathrm{VaR}_{\alpha}^{\mathrm{Hist}} = Q_{\alpha}(L_t).
+$$
+
+The Normal VaR uses the sample mean and standard deviation of log returns under a Gaussian assumption,
+
+$$
+\mathrm{VaR}_{\alpha}^{\mathrm{Norm}} = -\mu_r + \sigma_r \, \Phi^{-1}(\alpha).
+$$
+
+Expected Shortfall is the expected loss conditional on a violation:
+
+$$
+\mathrm{ES}_{\alpha} = \mathbb{E}\!\left[L_t \mid L_t \ge \mathrm{VaR}_{\alpha}\right].
+$$
+
+For the Normal model, ES has the closed form
+
+$$
+\mathrm{ES}_{\alpha}^{\mathrm{Norm}} = -\mu_r + \sigma_r \, \frac{\phi(\Phi^{-1}(\alpha))}{1-\alpha}.
+$$
+
+The Historical model has the practical advantage of imposing no distributional shape, and that it inherits whatever tail behaviour is present in the realised sample. Its disadvantages are well known: deep-tail estimates depend on a handful of observations and the model adapts only slowly to regime changes.
+
+The Normal model has the opposite trade-off: it is simple, transparent, and analytically tractable, but it is also the model most likely to understate extreme losses on equity data because of leptokurtosis. Both models are unconditional and therefore ignore the volatility clustering documented in @sec-stylised.
+
+```{r}
+#| label: tbl-baseline-var
+#| tbl-cap: "Static VaR and Expected Shortfall estimates across all four models. Historical and Normal rows are the unconditional baselines."
+display_table(t08_var_es_estimates,
+              title = "VaR and Expected Shortfall estimates (latest state)",
+              max_rows = 30)
+```
+
+```{r}
+#| label: fig-var-cmp-baseline
+#| fig-cap: "Comparison of VaR estimates across models, by asset and confidence level."
+include_project_figure("report_var_model_comparison.png")
+```
+
+```{r}
+#| label: fig-es-cmp-baseline
+#| fig-cap: "Comparison of Expected Shortfall estimates across models, by asset and confidence level."
+include_project_figure("report_es_model_comparison.png")
+```
+
+# GARCH Volatility Modelling {#sec-garch}
+
+To capture volatility clustering, a Generalised Autoregressive Conditional Heteroskedasticity model of order (1, 1) is fitted to each asset's log return series. The mean equation is a constant, and the variance equation is the standard symmetric GARCH(1,1) recursion:
+
+$$
+r_t = \mu + \epsilon_t,
+$$
+
+$$
+\epsilon_t = \sigma_t \, z_t,
+$$
+
+$$
+\sigma_t^2 = \omega + \alpha_1 \, \epsilon_{t-1}^2 + \beta_1 \, \sigma_{t-1}^2.
+$$
+
+The innovation $z_t$ is assumed Student-t distributed (`distribution.model = "std"` in `rugarch`), which allows the model to fit returns whose tails are heavier than Normal at the *conditional* level. The fitted models are summarised in @tbl-garch-summary and the full parameter table in @tbl-garch-params.
+
+The sum $\alpha_1 + \beta_1$ measures the persistence of conditional variance. Values close to 1 imply that shocks to volatility decay only slowly, while values comfortably below 1 indicate quick mean reversion in the variance process. All three Australian series exhibit high persistence (above 0.90), with the broad ASX 200 index and BHP closest to non-stationarity.
+
+```{r}
+#| label: tbl-garch-summary
+#| tbl-cap: "GARCH(1,1)-std model summary by asset."
+display_table(t04_garch_model_summary, title = "GARCH model summary")
+```
+
+```{r}
+#| label: tbl-garch-params
+#| tbl-cap: "GARCH(1,1)-std parameter estimates with robust standard errors."
+display_table(t05_garch_params,
+              title = "GARCH parameter estimates",
+              max_rows = 30)
+```
+
+```{r}
+#| label: fig-garch-cond-vol
+#| fig-cap: "GARCH(1,1)-std conditional volatility by asset. Note the periods of clustered high-volatility activity."
+include_project_figure("report_garch_conditional_volatility.png")
+```
+
+The conditional volatility plot makes the time-varying nature of risk explicit: the model adapts upward in turbulent regimes and downward as turbulence subsides. This is the key input to the GARCH and GARCH-EVT VaR estimates that follow.
+
+# Extreme Value Theory Methodology {#sec-evt}
+
+A GARCH model captures the dynamics of risk, but on its own it assumes a parametric (here Student-t) innovation distribution. Extreme Value Theory (EVT) provides a complementary tool: it focuses directly on the behaviour of observations beyond a high threshold, with weaker assumptions about the bulk of the distribution.
+
+The Peaks Over Threshold (POT) framework starts from a fixed high threshold $u$ and considers exceedances $Y = X - u$ conditional on $X > u$:
+
+$$
+Y = X - u \mid X > u.
+$$
+
+Under regularity conditions, the limiting distribution of these excesses, as $u$ rises towards the right endpoint of the distribution, is the Generalised Pareto Distribution:
+
+$$
+P(X > u + y \mid X > u) \approx \left(1 + \frac{\xi y}{\beta}\right)^{-1/\xi},
+$$
+
+with shape parameter $\xi$ and scale parameter $\beta > 0$. The sign of $\xi$ characterises the tail:
+
+* $\xi > 0$: heavy-tailed (e.g. Pareto, Student-t).
+* $\xi = 0$: light-tailed exponential limit.
+* $\xi < 0$: bounded upper tail.
+
+In this project, EVT is applied not to the raw return-loss series but to the GARCH standardised residual losses $-z_t$. This two-stage approach separates the time-varying volatility (handled by GARCH) from the shape of the *residual* tail (handled by EVT).
+
+The default threshold probability is set to $u_{\text{prob}} = 0.95$, so the threshold $u$ is the 95th percentile of each asset's standardised residual loss series. @tbl-evt-params reports the resulting GPD shape and scale parameters and the corresponding exceedance counts. @fig-mrl plots the mean residual life function across a grid of candidate thresholds: in a well-fitted region this plot is approximately linear in the threshold.
+
+```{r}
+#| label: fig-mrl
+#| fig-cap: "Mean residual life plot for threshold selection on standardised residual losses."
+include_project_figure("report_evt_mean_residual_life.png")
+```
+
+```{r}
+#| label: tbl-evt-params
+#| tbl-cap: "GPD parameter estimates fitted by Peaks Over Threshold to standardised residual losses."
+display_table(t06_evt_params, title = "EVT parameter estimates")
+```
+
+The interpretation of the tail index $\xi$ is asset-specific: positive estimates point to genuinely heavy residual tails (extreme losses that exceed what a Normal residual would imply), while negative estimates suggest a bounded upper-loss range in the standardised residual space. The results suggest meaningful heterogeneity across assets, which justifies modelling the tail of each asset separately rather than applying a one-size-fits-all parametric assumption.
+
+# GARCH-EVT Tail Risk Estimates {#sec-gevt}
+
+Combining GARCH and EVT produces a *conditional* tail-risk estimate that responds both to current volatility and to the empirically estimated shape of the residual tail.
+
+The EVT quantile for the standardised residual loss is
+
+$$
+q_p = u + \frac{\beta}{\xi}\left[\left(\frac{1-p}{\lambda_u}\right)^{-\xi} - 1\right],
+$$
+
+where $\lambda_u$ is the exceedance rate above the threshold. (For $|\xi| \le 10^{-6}$, the limiting exponential form $q_p = u - \beta \log\big((1-p)/\lambda_u\big)$ is used.) The formula is only well-defined when $p > u_{\text{prob}}$ and $\beta > 0$, which is why the 95% confidence level (which coincides with the threshold probability used here) is reported as unavailable for the GARCH-EVT model.
+
+Scaling $q_p$ back into return-loss units uses the latest GARCH conditional mean and conditional volatility:
+
+$$
+\mathrm{VaR}_{t,p}^{\mathrm{GARCH-EVT}} = -\mu_t + \sigma_t \, q_p.
+$$
+
+The corresponding Expected Shortfall on the standardised scale is the standard GPD ES expression, $(q_p + \beta - \xi u)/(1-\xi)$, which is undefined for $\xi \ge 1$. The return-loss ES is then $-\mu_t + \sigma_t \times \mathrm{ES}^{\mathrm{std}}_p$.
+
+```{r}
+#| label: fig-evt-tail-fit
+#| fig-cap: "Fitted GARCH-EVT standardised-loss quantiles at target probabilities."
+include_project_figure("report_evt_tail_fit.png")
+```
+
+```{r}
+#| label: tbl-evt-tail-quantiles
+#| tbl-cap: "Fitted EVT tail quantiles for standardised residual losses."
+display_table(t07_evt_tail_quantiles, title = "EVT tail quantile diagnostics")
+```
+
+```{r}
+#| label: fig-var-cmp-gevt
+#| fig-cap: "Side-by-side VaR comparison across all four models."
+include_project_figure("report_var_model_comparison.png")
+```
+
+```{r}
+#| label: fig-es-cmp-gevt
+#| fig-cap: "Side-by-side Expected Shortfall comparison across all four models."
+include_project_figure("report_es_model_comparison.png")
+```
+
+```{r}
+#| label: tbl-var-es-comparison
+#| tbl-cap: "Wide-format VaR and ES comparison across all four models."
+display_table(t09_var_es_comparison, title = "VaR / ES comparison (wide format)")
+```
+
+```{r}
+#| label: tbl-var-es-ranking
+#| tbl-cap: "Ranking of static VaR and ES estimates per asset and confidence level (rank 1 = largest, most conservative estimate)."
+display_table(t10_var_es_ranking,
+              title = "Static VaR / ES model ranking",
+              max_rows = 30)
+```
+
+At the 99% confidence level, GARCH-EVT typically produces the most conservative risk estimates among the four models for assets with positive tail index, while remaining similar to GARCH for assets whose tail index is close to zero or mildly negative. This asymmetry across assets is exactly the behaviour the GARCH-EVT framework is intended to capture: the volatility component adapts to current market conditions, while the EVT component reflects the asset-specific heaviness of the residual tail.
+
+The 95% comparison is more muted across models because that quantile lies near the bulk of the distribution, where the choice of tail model matters less. The deeper the tail probability examined, the more visible the differences become.
+
+# VaR Backtesting Results {#sec-backtest}
+
+## Backtesting design
+
+All four models are evaluated on a daily out-of-sample series. To keep counts comparable, all models are aligned to begin backtesting on the same date, the first date at which the prior-window rolling baselines are computable.
+
+* Historical VaR is recomputed each day as the empirical $\alpha$-quantile of the prior 500 losses.
+* Normal VaR is recomputed each day as $-\hat{\mu}_t + \hat{\sigma}_t \Phi^{-1}(\alpha)$, where $\hat{\mu}_t$ and $\hat{\sigma}_t$ are the sample mean and standard deviation of the prior 500 log returns.
+* **GARCH VaR** uses the *date-specific* GARCH(1,1)-std conditional mean and volatility, with a Normal innovation approximation for VaR / ES.
+* **GARCH-EVT VaR** uses the *date-specific* GARCH state combined with fixed EVT GPD parameters fitted on the full standardised-residual sample. This is acknowledged in the method note for each row.
+
+A VaR violation on day $t$ is the event $L_t > \mathrm{VaR}_{t,\alpha}$. Under correct coverage, the expected violation rate equals $1 - \alpha$ and violations should occur independently through time.
+
+## Coverage and independence tests
+
+Two formal tests are reported:
+
+* Kupiec unconditional coverage test examines whether the observed violation frequency $x/n$ is consistent with the nominal level $p = 1 - \alpha$, using the likelihood ratio
+$$
+LR_{uc} = -2 \log \left[
+\frac{(1-p)^{n-x} p^x}{(1-\hat p)^{n-x} \hat p^x}
+\right] \;\overset{a}{\sim}\; \chi^2_1.
+$$
+
+* Christoffersen independence test examines whether VaR violations occur independently across time, by comparing a first-order Markov transition-counts model against a Bernoulli-with-common-probability null. The statistic is also distributed asymptotically as $\chi^2_1$.
+
+A good VaR model should have:
+
+* a violation ratio close to 1 (correct unconditional coverage), and
+* sequentially independent violations (no rejection in the Christoffersen test).
+
+```{r}
+#| label: fig-exceedance-99
+#| fig-cap: "99% VaR exceedance chart. Red points mark realised losses that exceed the model VaR line."
+include_project_figure("report_var_exceedance_chart_99.png")
+```
+
+```{r}
+#| label: fig-violation-ratio
+#| fig-cap: "VaR violation ratio (actual / expected) across models, with the 1.0 reference line."
+include_project_figure("report_var_violation_ratio_comparison.png")
+```
+
+```{r}
+#| label: fig-rolling-var
+#| fig-cap: "Rolling / date-specific VaR series for each model."
+include_project_figure("report_rolling_var_comparison.png")
+```
+
+```{r}
+#| label: tbl-backtest-summary
+#| tbl-cap: "Backtesting summary by asset, model, and confidence level."
+display_table(t11_backtest_summary,
+              title = "Backtesting summary",
+              max_rows = 30)
+```
+
+```{r}
+#| label: tbl-kupiec
+#| tbl-cap: "Kupiec unconditional coverage test results. Reject = TRUE at p < 0.05."
+display_table(t12_kupiec,
+              title = "Kupiec UC test",
+              max_rows = 30)
+```
+
+```{r}
+#| label: tbl-christoffersen
+#| tbl-cap: "Christoffersen independence test results."
+display_table(t13_christoffersen,
+              title = "Christoffersen independence test",
+              max_rows = 30)
+```
+
+```{r}
+#| label: tbl-violations-preview
+#| tbl-cap: "Preview of VaR violation dates (full table available in `outputs/tables/report_ready/table_15_var_violation_dates.csv`)."
+display_table(t15_violation_dates,
+              title = "VaR violation dates - preview (top 20 rows)",
+              max_rows = 20)
+```
+
+> The complete violation-date table is large; only the first 20 rows are shown here. The full dataset is saved in `outputs/tables/report_ready/table_15_var_violation_dates.csv` for downstream review.
+
+The pattern across assets is consistent: at the 95% level the four models perform comparably, with violation ratios in a tight band around 1. At the deeper 99% level, the Normal and pure-GARCH models tend to be rejected by Kupiec, with violation ratios materially above 1 that is, the realised tail is heavier than these models imply. The GARCH-EVT model, when available at 99%, produces violation ratios close to 1 and tends not to be rejected by either coverage or independence tests.
+
+# Model Comparison {#sec-comparison}
+
+@tbl-backtest-comparison joins the violation counts, the Kupiec and Christoffersen p-values, and the integrated `model_rank`. Within each (asset, confidence level) cell, rank 1 is assigned to the model whose violation ratio is closest to 1, with ties broken by higher Kupiec and Christoffersen p-values. The dashboard in @tbl-dashboard collapses the project-wide headline numbers to a single row per asset.
+
+```{r}
+#| label: fig-model-rank
+#| fig-cap: "Backtesting model rank by asset and confidence level (axis reversed so rank 1 sits at the top)."
+include_project_figure("report_backtesting_model_rank.png")
+```
+
+```{r}
+#| label: fig-var-cmp-final
+#| fig-cap: "Latest-state VaR comparison across the four models."
+include_project_figure("report_var_model_comparison.png")
+```
+
+```{r}
+#| label: tbl-backtest-comparison
+#| tbl-cap: "Backtesting model comparison with integrated rank."
+display_table(t14_backtest_comparison,
+              title = "Backtesting model comparison",
+              max_rows = 30)
+```
+
+```{r}
+#| label: tbl-dashboard
+#| tbl-cap: "Project dashboard: headline statistics per asset."
+display_table(t16_dashboard, title = "Project dashboard")
+```
+
+Three observations emerge. First, the results suggest that GARCH-EVT is the most consistently well-calibrated model at the 99% confidence level across the three assets considered. The combination of conditional volatility and an explicit GPD tail estimator produces violation ratios that cluster around 1 and tests that are typically not rejected at the 5% level.
+
+Second, the simpler models (Normal in particular, but also static Historical and pure-GARCH-Normal) tend to understate 99% downside risk on these series. This is consistent with the stylised-fact diagnostics in @sec-stylised: leptokurtic returns plus volatility clustering combine to produce realised exceedances that exceed what those simpler benchmarks anticipate.
+
+Third, model ranking is regime- and confidence-level specific. At the 95% level the differences between models are modest. At the 99% level, where downside-risk management has the greatest practical leverage, the gap widens, and the GARCH-EVT approach more clearly justifies its additional structural complexity.
+
+# Conclusion {#sec-conclusion}
+
+The empirical evidence presented here is consistent with a single overall conclusion: for the three Australian equity series studied, the GARCH-EVT framework produces materially better 99% downside-risk estimates than static Historical, Normal, or GARCH-Normal benchmarks. Violation ratios are closer to 1, and formal coverage and independence tests are less frequently rejected.
+
+In direct answer to the research question: GARCH-EVT estimates extreme downside risk more effectively than the standard VaR approaches considered, primarily because it combines responsiveness to time-varying volatility with a flexible parametric tail that does not assume Normality of the residuals. The improvement is most visible at the deepest confidence level examined (99%), where the limitations of Normality are most consequential.
+
+Several limitations should be noted:
+
+* The asset universe is small (three series). Conclusions should not be over-generalised to broader portfolios or other markets.
+* Only daily frequency is considered. Intra-day risk dynamics are out of scope.
+* Yahoo Finance adjusted prices are used as the data source.
+* The EVT threshold is fixed at the 95th percentile of standardised residual losses. Sensitivity to alternative threshold choices is not formally explored.
+* GARCH-EVT backtesting uses **fixed** EVT parameters estimated on the full standardised-residual sample, rather than re-estimated each period. This is computationally cheaper but introduces a mild form of look-ahead in the EVT step.
+* Transaction costs, market liquidity, and counterparty / settlement risk are outside the scope of this analysis.
+
+Natural extensions that would address several of the limitations include:
+
+* Rolling-window EVT estimation, in which GPD parameters are re-estimated each backtest day so the GARCH-EVT estimate is truly out-of-sample at every step.
+* Alternative GARCH specifications that capture leverage effects (EGARCH, GJR-GARCH) and may better characterise asymmetric volatility responses.
+* Student-t innovation VaR / ES for the pure GARCH branch, which would isolate how much of the GARCH-EVT improvement comes from EVT versus from relaxing Normality.
+* A larger asset universe, including additional ASX 200 constituents or sector portfolios, to test the robustness of the ranking.
+* Stress-period subsample analysis (e.g. 2020 COVID-19 drawdown, banking-sector stress windows) to assess how each model performs in turbulent regimes specifically.
+* Bootstrap uncertainty intervals around VaR and ES estimates, particularly the deep-tail GARCH-EVT quantiles whose sampling variance can be sizeable.
+
+## Appendix: Reproducibility {#sec-repro}
+
+### Script execution order
+
+The full pipeline is reproducible from a clean session by running the following scripts, in order, from the project root:
+
+```
+R/01_download_prices.R
+R/02_compute_returns.R
+R/03_tail_diagnostics.R
+R/04_baseline_var.R
+R/04_garch_model.R
+R/05_evt_model.R
+R/06_var_es_estimation.R
+R/07_backtesting.R
+R/08_generate_outputs.R
+```
+
+`R/08_generate_outputs.R` consolidates the report-ready figures and tables consumed by this document into `outputs/figures/` and `outputs/tables/report_ready/`.
+
+### Input and output folder layout
+
+* `data/raw/`: raw downloaded price data.
+* `data/processed/`: cleaned returns, GARCH outputs, EVT exceedances, rolling-volatility series, backtest series.
+* `outputs/figures/`: diagnostic and report-ready figures (PNG).
+* `outputs/tables/`: analytical tables (CSV + RDS), including the `output_inventory` and `missing_outputs` audit files.
+* `outputs/tables/report_ready/`: tables used by this report.
+* `report/market_tail_risk_garch_evt.qmd`: this document.

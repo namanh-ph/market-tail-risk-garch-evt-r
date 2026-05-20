@@ -1,0 +1,45 @@
+# R session and history
+.Rhistory
+.RData
+.Ruserdata
+.Rapp.history
+
+# RStudio
+.Rproj.user/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Quarto / knitr build artefacts
+*.html
+*.log
+*.pdf
+*.tex
+*.aux
+*.toc
+/.quarto/
+report/_freeze/
+report/*_files/
+report/*.html
+report/*.pdf
+
+# Data - keep folders, ignore contents
+data/raw/*
+data/processed/*
+
+# Outputs - keep folders, ignore contents
+outputs/figures/*
+outputs/tables/*
+
+# .gitkeep exceptions so empty tracked folders survive
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!outputs/figures/.gitkeep
+!outputs/tables/.gitkeep
+
+# renv library (lockfile is committed; library is not)
+renv/library/
+renv/staging/
+renv/python/
+renv/local/
