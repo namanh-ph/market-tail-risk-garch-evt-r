@@ -5,6 +5,9 @@ author: "Nam Anh Pham"
 date: "2025-03-24"
 date-modified: today
 date-format: long
+bibliography: references.bib
+csl: apa.csl
+link-citations: true
 format:
   html:
     toc: true
@@ -146,7 +149,7 @@ t16_dashboard            <- read_report_table("table_16_project_dashboard")
 
 # Introduction {#sec-intro}
 
-The size and clustering of negative equity returns are central concerns of market risk management. While most return observations sit within a comfortable central range, the practical cost of a portfolio is dominated by infrequent but severe losses in the lower tail. Standard parametric Value at Risk (VaR) measures built under a Normal assumption tend to understate this risk because daily equity returns exhibit heavier tails than the Normal distribution implies, and because volatility itself varies through time.
+The size and clustering of negative equity returns are central concerns of market risk management. While most return observations sit within a comfortable central range, the practical cost of a portfolio is dominated by infrequent but severe losses in the lower tail. Standard parametric Value at Risk (VaR) measures built under a Normal assumption tend to understate this risk because daily equity returns exhibit heavier tails than the Normal distribution implies, and because volatility itself varies through time [@cont2001empirical].
 
 This report investigates downside tail risk for three Australian equity series, which are the broad S&P/ASX 200 index (AXJO), Commonwealth Bank (CBA.AX), and BHP Group (BHP.AX) and asks:
 
@@ -215,12 +218,12 @@ display_table(t01_returns_summary, title = "Returns summary by asset")
 
 # Stylised Facts of Financial Returns {#sec-stylised}
 
-Daily equity returns are widely documented to exhibit several stylised facts that motivate moving beyond a static Normal benchmark:
+Daily equity returns are widely documented to exhibit several stylised facts that motivate moving beyond a static Normal benchmark [@cont2001empirical; @cont2010stylized]:
 
-* Extreme positive or negative returns occur more frequently than a Normal distribution implies. This is summarised by sample excess kurtosis, which is positive values indicating a leptokurtic distribution.
+* Extreme positive or negative returns occur more frequently than a Normal distribution implies. This is summarised by sample excess kurtosis, which is positive values indicating a leptokurtic distribution [@cont2007volatility].
 * Equity returns tend to display longer left tails than right tails, consistent with sharper crashes than rallies.
-* Periods of large absolute returns tend to cluster together, even when the returns themselves are nearly uncorrelated. This pattern is the empirical signature that the conditional variance is time-varying.
-* Squared returns and absolute returns exhibit positive serial correlation, formally testable by Engle's ARCH-LM test.
+* Periods of large absolute returns tend to cluster together, even when the returns themselves are nearly uncorrelated. This pattern is the empirical signature that the conditional variance is time-varying [@cont2007volatility].
+* Squared returns and absolute returns exhibit positive serial correlation, formally testable by Engle's ARCH-LM test [@engle1982arch].
 
 ```{r}
 #| label: fig-density-vs-normal
@@ -261,7 +264,7 @@ Taken together, the evidence is consistent with the presence of fat tails, mild 
 
 # Baseline VaR Models {#sec-baseline}
 
-Two baseline benchmarks are computed: Historical VaR and Normal VaR. Both are unconditional measures derived from the full available sample of log returns.
+Two baseline benchmarks are computed: Historical VaR and Normal VaR. Both are unconditional measures derived from the full available sample of log returns [@dowd2005measuring].
 
 The Historical VaR at confidence level $\alpha$ is the empirical $\alpha$-quantile of the loss distribution,
 
@@ -313,7 +316,7 @@ include_project_figure("report_es_model_comparison.png")
 
 # GARCH Volatility Modelling {#sec-garch}
 
-To capture volatility clustering, a Generalised Autoregressive Conditional Heteroskedasticity model of order (1, 1) is fitted to each asset's log return series. The mean equation is a constant, and the variance equation is the standard symmetric GARCH(1,1) recursion:
+To capture volatility clustering, a Generalised Autoregressive Conditional Heteroskedasticity model of order (1, 1) is fitted to each asset's log return series [@engle1982arch; @bollerslev1986garch]. The mean equation is a constant, and the variance equation is the standard symmetric GARCH(1,1) recursion:
 
 $$
 r_t = \mu + \epsilon_t,
@@ -363,7 +366,7 @@ $$
 Y = X - u \mid X > u.
 $$
 
-Under regularity conditions, the limiting distribution of these excesses, as $u$ rises towards the right endpoint of the distribution, is the Generalised Pareto Distribution:
+Under regularity conditions, the limiting distribution of these excesses, as $u$ rises towards the right endpoint of the distribution, is the Generalised Pareto Distribution [@pickands1975statistical; @mcneil2000estimation]:
 
 $$
 P(X > u + y \mid X > u) \approx \left(1 + \frac{\xi y}{\beta}\right)^{-1/\xi},
@@ -375,9 +378,9 @@ with shape parameter $\xi$ and scale parameter $\beta > 0$. The sign of $\xi$ ch
 * $\xi = 0$: light-tailed exponential limit.
 * $\xi < 0$: bounded upper tail.
 
-In this project, EVT is applied not to the raw return-loss series but to the GARCH standardised residual losses $-z_t$. This two-stage approach separates the time-varying volatility (handled by GARCH) from the shape of the *residual* tail (handled by EVT).
+In this project, EVT is applied not to the raw return-loss series but to the GARCH standardised residual losses $-z_t$. This two-stage approach separates the time-varying volatility (handled by GARCH) from the shape of the *residual* tail (handled by EVT) [@mcneil2000estimation].
 
-The default threshold probability is set to $u_{\text{prob}} = 0.95$, so the threshold $u$ is the 95th percentile of each asset's standardised residual loss series. @tbl-evt-params reports the resulting GPD shape and scale parameters and the corresponding exceedance counts. @fig-mrl plots the mean residual life function across a grid of candidate thresholds: in a well-fitted region this plot is approximately linear in the threshold.
+The default threshold probability is set to $u_{\text{prob}} = 0.95$, so the threshold $u$ is the 95th percentile of each asset's standardised residual loss series. @tbl-evt-params reports the resulting GPD shape and scale parameters and the corresponding exceedance counts. @fig-mrl plots the mean residual life function across a grid of candidate thresholds: in a well-fitted region this plot is approximately linear in the threshold [@benito2023threshold].
 
 ```{r}
 #| label: fig-mrl
@@ -395,7 +398,7 @@ The interpretation of the tail index $\xi$ is asset-specific: positive estimates
 
 # GARCH-EVT Tail Risk Estimates {#sec-gevt}
 
-Combining GARCH and EVT produces a *conditional* tail-risk estimate that responds both to current volatility and to the empirically estimated shape of the residual tail.
+Combining GARCH and EVT produces a *conditional* tail-risk estimate that responds both to current volatility and to the empirically estimated shape of the residual tail [@mcneil2000estimation].
 
 The EVT quantile for the standardised residual loss is
 
@@ -472,14 +475,14 @@ A VaR violation on day $t$ is the event $L_t > \mathrm{VaR}_{t,\alpha}$. Under c
 
 Two formal tests are reported:
 
-* Kupiec unconditional coverage test examines whether the observed violation frequency $x/n$ is consistent with the nominal level $p = 1 - \alpha$, using the likelihood ratio
+* Kupiec unconditional coverage test [@kupiec1995techniques; @campbell2007backtesting] examines whether the observed violation frequency $x/n$ is consistent with the nominal level $p = 1 - \alpha$, using the likelihood ratio
 $$
 LR_{uc} = -2 \log \left[
 \frac{(1-p)^{n-x} p^x}{(1-\hat p)^{n-x} \hat p^x}
 \right] \;\overset{a}{\sim}\; \chi^2_1.
 $$
 
-* Christoffersen independence test examines whether VaR violations occur independently across time, by comparing a first-order Markov transition-counts model against a Bernoulli-with-common-probability null. The statistic is also distributed asymptotically as $\chi^2_1$.
+* Christoffersen independence test [@christoffersen1998intervals] examines whether VaR violations occur independently across time, by comparing a first-order Markov transition-counts model against a Bernoulli-with-common-probability null. The statistic is also distributed asymptotically as $\chi^2_1$.
 
 A good VaR model should have:
 
@@ -570,9 +573,9 @@ display_table(t14_backtest_comparison,
 display_table(t16_dashboard, title = "Project dashboard")
 ```
 
-Three observations emerge. First, the results suggest that GARCH-EVT is the most consistently well-calibrated model at the 99% confidence level across the three assets considered. The combination of conditional volatility and an explicit GPD tail estimator produces violation ratios that cluster around 1 and tests that are typically not rejected at the 5% level.
+Three observations emerge. First, and consistent with prior evidence on conditional EVT approaches [@mcneil2000estimation], the results suggest that GARCH-EVT is the most consistently well-calibrated model at the 99% confidence level across the three assets considered. The combination of conditional volatility and an explicit GPD tail estimator produces violation ratios that cluster around 1 and tests that are typically not rejected at the 5% level.
 
-Second, the simpler models (Normal in particular, but also static Historical and pure-GARCH-Normal) tend to understate 99% downside risk on these series. This is consistent with the stylised-fact diagnostics in @sec-stylised: leptokurtic returns plus volatility clustering combine to produce realised exceedances that exceed what those simpler benchmarks anticipate.
+Second, the simpler models (Normal in particular, but also static Historical and pure-GARCH-Normal) tend to understate 99% downside risk on these series. This is consistent with the stylised-fact diagnostics in @sec-stylised: leptokurtic returns plus volatility clustering [@cont2001empirical; @cont2007volatility] combine to produce realised exceedances that exceed what those simpler benchmarks anticipate.
 
 Third, model ranking is regime- and confidence-level specific. At the 95% level the differences between models are modest. At the 99% level, where downside-risk management has the greatest practical leverage, the gap widens, and the GARCH-EVT approach more clearly justifies its additional structural complexity.
 
@@ -600,31 +603,7 @@ Natural extensions that would address several of the limitations include:
 * Stress-period subsample analysis (e.g. 2020 COVID-19 drawdown, banking-sector stress windows) to assess how each model performs in turbulent regimes specifically.
 * Bootstrap uncertainty intervals around VaR and ES estimates, particularly the deep-tail GARCH-EVT quantiles whose sampling variance can be sizeable.
 
-## Appendix: Reproducibility {#sec-repro}
+# References {.unnumbered}
 
-### Script execution order
-
-The full pipeline is reproducible from a clean session by running the following scripts, in order, from the project root:
-
-```
-R/01_download_prices.R
-R/02_compute_returns.R
-R/03_tail_diagnostics.R
-R/04_baseline_var.R
-R/04_garch_model.R
-R/05_evt_model.R
-R/06_var_es_estimation.R
-R/07_backtesting.R
-R/08_generate_outputs.R
-```
-
-`R/08_generate_outputs.R` consolidates the report-ready figures and tables consumed by this document into `outputs/figures/` and `outputs/tables/report_ready/`.
-
-### Input and output folder layout
-
-* `data/raw/`: raw downloaded price data.
-* `data/processed/`: cleaned returns, GARCH outputs, EVT exceedances, rolling-volatility series, backtest series.
-* `outputs/figures/`: diagnostic and report-ready figures (PNG).
-* `outputs/tables/`: analytical tables (CSV + RDS), including the `output_inventory` and `missing_outputs` audit files.
-* `outputs/tables/report_ready/`: tables used by this report.
-* `report/market_tail_risk_garch_evt.qmd`: this document.
+::: {#refs}
+:::
